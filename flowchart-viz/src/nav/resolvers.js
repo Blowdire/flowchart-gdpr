@@ -1,6 +1,6 @@
-import { norm } from "./graphIndex.js";
-import { detectIfGroup } from "./patterns/ifGroup.js";
-import { detectBranchGroup } from "./patterns/branchGroup.js";
+import { norm } from "../graph/text.js";
+import { T } from "../graph/types.js";
+import { branchGroup, ifGroup, isSiblingLink } from "../graph/patterns.js";
 
 // A "step" tells the navigator what happens when it arrives AT a node.
 //
@@ -8,7 +8,7 @@ import { detectBranchGroup } from "./patterns/branchGroup.js";
 //       -> wait for the user to pick one option; `to` is the next node id.
 //   { kind: "multi",    prompt, connective, options: [{ key, label }], group }
 //       -> wait for the user to select any number of options, then submit;
-//          the engine routes via `group` (see patterns/ifGroup.js).
+//          the engine routes via `group` (see graph/patterns.js).
 //   { kind: "auto",     to }
 //       -> pass straight through; the engine advances automatically and marks
 //          this node visited (used for Yes/No branch markers).
@@ -24,13 +24,13 @@ import { detectBranchGroup } from "./patterns/branchGroup.js";
 // marks visited on arrival.
 //
 // Adding a new scenario = adding a resolver keyed by reverse_engineering_type
-// (and, for a multi-node shape, a small module under patterns/).
+// (and, for a multi-node shape, a detector in graph/patterns.js).
 
 function option(key, label, to) {
   return { key, label, to };
 }
 
-const typeOf = (g, id) => g.node(id)?.reverse_engineering_type;
+const typeOf = (g, id) => g.type(id);
 
 // Question Node: today it branches into a "Yes Node" and a "No Node".
 // Tomorrow it may instead feed an "IF collector node" or fan out into several
@@ -39,7 +39,7 @@ const typeOf = (g, id) => g.node(id)?.reverse_engineering_type;
 function questionStep(node, g) {
   // Shape 1: N "if condition" children joined by OR/AND, collected by an
   // "IF collector node" that branches Yes/No.
-  const group = detectIfGroup(node, g);
+  const group = ifGroup(node.id, g);
   if (group) {
     return {
       kind: "multi",
@@ -52,7 +52,7 @@ function questionStep(node, g) {
 
   // Shape 2: N "if condition" children joined by OR/AND with NO collector -
   // a plain fork; the user picks one branch and continues down it.
-  const branch = detectBranchGroup(node, g);
+  const branch = branchGroup(node.id, g);
   if (branch) {
     return {
       kind: "choice",
@@ -68,8 +68,8 @@ function questionStep(node, g) {
 
   const kids = g.out(node.id).map((e) => ({ edge: e, node: g.node(e.to) }));
 
-  const isYes = (k) => k.node?.reverse_engineering_type === "Yes Node";
-  const isNo = (k) => k.node?.reverse_engineering_type === "No Node";
+  const isYes = (k) => k.node?.reverse_engineering_type === T.YES;
+  const isNo = (k) => k.node?.reverse_engineering_type === T.NO;
   const yes = kids.find(isYes);
   const no = kids.find(isNo);
 
@@ -107,7 +107,11 @@ function passThrough(node, g) {
   const outs = g.out(node.id);
   if (outs.length === 1) return { kind: "auto", to: outs[0].to };
   if (outs.length === 0) return { kind: "terminal", reason: "end of branch" };
-  // Rare: a Yes/No node with several successors - let the user pick.
+  // A Yes/No node with several successors ("Yes, but one of the following
+  // applies"): its successors are conditions, handled like a question's.
+  if (outs.some((e) => g.type(e.to) === T.IF_COND)) {
+    return questionStep(node, g);
+  }
   return {
     kind: "choice",
     prompt: norm(node.label) || "Continue to",
@@ -144,18 +148,29 @@ function statusStep(node, g) {
 
 // Fallbacks for landing directly on a group-internal node (e.g. via rewind).
 // The primary path never hits these - it goes Question -> multi -> outcome.
+// The OR/AND link from one sibling condition to the next is not a way forward.
+const forwardEdges = (node, g) => g.out(node.id).filter((e) => !isSiblingLink(e, g));
+
 function ifConditionStep(node, g) {
   const collector = g
     .out(node.id)
     .map((e) => g.node(e.to))
-    .find((n) => n?.reverse_engineering_type === "IF collector node");
-  return collector ? { kind: "auto", to: collector.id } : passThrough(node, g);
+    .find((n) => n?.reverse_engineering_type === T.COLLECTOR);
+  if (collector) return { kind: "auto", to: collector.id };
+  // A condition picked from a "pick one" fork applies, so follow its Yes exit
+  // (its No only points back at the next condition in the OR chain).
+  const yes = g.out(node.id).map((e) => g.node(e.to)).filter((n) => n?.reverse_engineering_type === T.YES);
+  if (yes.length === 1) return { kind: "auto", to: yes[0].id };
+  const onward = forwardEdges(node, g);
+  if (onward.length === 1) return { kind: "auto", to: onward[0].to };
+  if (onward.length === 0) return { kind: "terminal", reason: "end of branch" };
+  return passThrough(node, g);
 }
 
 function ifCollectorStep(node, g) {
   const outs = g.out(node.id).map((e) => g.node(e.to)).filter(Boolean);
-  const yes = outs.find((n) => n.reverse_engineering_type === "Yes Node");
-  const no = outs.find((n) => n.reverse_engineering_type === "No Node");
+  const yes = outs.find((n) => n.reverse_engineering_type === T.YES);
+  const no = outs.find((n) => n.reverse_engineering_type === T.NO);
   if (yes || no) {
     const options = [];
     if (yes) options.push(option("yes", "Yes", yes.id));
@@ -170,9 +185,9 @@ function ifCollectorStep(node, g) {
 // onboarded a data processor, ensure the following:") but whose children are
 // entirely obligations. Recognise those by shape rather than by type.
 function isObligationHeading(nodeId, g) {
-  if (typeOf(g, nodeId) === "Obligations Node") return true;
-  const kids = g.out(nodeId).map((e) => typeOf(g, e.to));
-  return kids.length > 0 && kids.every((t) => t === "obligation" || t === "Obligations Node");
+  if (typeOf(g, nodeId) === T.OBLIGATIONS) return true;
+  const kids = g.kids(nodeId).map((id) => typeOf(g, id));
+  return kids.length > 0 && kids.every((t) => t === T.OBLIGATION || t === T.OBLIGATIONS);
 }
 
 // An obligation's own *content* rather than a step in the flow: the control
@@ -180,15 +195,11 @@ function isObligationHeading(nodeId, g) {
 // the flowchart does sometimes resume on the far side of them (a control leading
 // on to another obligation, an element feeding an IF collector), so they must be
 // walked through rather than treated as dead ends.
-const DETAIL_TYPES = new Set([
-  "control",
-  "Elements of control/obligation",
-  "Explanatory Node",
-]);
+const DETAIL_TYPES = new Set([T.CONTROL, T.ELEMENTS, T.EXPLANATORY]);
 
 const isObligationContent = (id, g) => {
   const t = typeOf(g, id);
-  return DETAIL_TYPES.has(t) || t === "obligation" || isObligationHeading(id, g);
+  return DETAIL_TYPES.has(t) || t === T.OBLIGATION || isObligationHeading(id, g);
 };
 
 // Obligation / Obligations Node (or an obligation-shaped "unknown" node): a duty
@@ -231,15 +242,34 @@ function obligationForkStep(node, g, reason) {
   };
 }
 
+// A conclusion the path has reached ("You shall perform a DPIA") and the notes
+// hanging off it: flow through to what follows, or stop there.
+const conclusionStep = (reason) => (node, g) => {
+  const outs = g.out(node.id);
+  if (outs.length === 1) return { kind: "auto", to: outs[0].to };
+  if (outs.length === 0) return { kind: "terminal", reason };
+  return {
+    kind: "fork",
+    prompt: norm(node.label),
+    reason,
+    branches: outs.map((e, i) =>
+      option(e.to, norm(e.label) || norm(g.node(e.to)?.label) || `Path ${i + 1}`, e.to),
+    ),
+  };
+};
+
 const RESOLVERS = {
-  "Question Node": questionStep,
-  "Yes Node": passThrough,
-  "No Node": passThrough,
-  "status node": statusStep,
-  "if condition": ifConditionStep,
-  "IF collector node": ifCollectorStep,
-  obligation: (n, g) => obligationForkStep(n, g, "obligation reached"),
-  "Obligations Node": (n, g) => obligationForkStep(n, g, "obligations reached"),
+  [T.CONTROL]: conclusionStep("result reached"),
+  [T.EXPLANATORY]: conclusionStep("end of note"),
+  [T.ELEMENTS]: conclusionStep("end of branch"),
+  [T.QUESTION]: questionStep,
+  [T.YES]: passThrough,
+  [T.NO]: passThrough,
+  [T.STATUS]: statusStep,
+  [T.IF_COND]: ifConditionStep,
+  [T.COLLECTOR]: ifCollectorStep,
+  [T.OBLIGATION]: (n, g) => obligationForkStep(n, g, "obligation reached"),
+  [T.OBLIGATIONS]: (n, g) => obligationForkStep(n, g, "obligations reached"),
 };
 
 // Obligations encountered along the path. Landing on an "Obligations Node" (or a
@@ -259,7 +289,7 @@ export function collectObligations(path, g) {
     const t = typeOf(g, id);
     let mainId;
     if (isObligationHeading(id, g)) mainId = id;
-    else if (t === "obligation") mainId = g.in(id)[0]?.from ?? id;
+    else if (t === T.OBLIGATION) mainId = g.in(id)[0]?.from ?? id;
     else continue;
 
     // climb to the topmost visited heading
@@ -289,7 +319,7 @@ function descendantObligations(mainId, g, seen = new Set(), claimed = new Set())
     if (seen.has(e.to)) continue;
     seen.add(e.to);
     const t = typeOf(g, e.to);
-    if (t === "obligation") {
+    if (t === T.OBLIGATION) {
       if (claimed.has(e.to)) continue;
       claimed.add(e.to);
       items.push({
@@ -327,11 +357,47 @@ function obligationDetails(nodeId, g, seen = new Set()) {
 // Statuses encountered along a visited path, in order.
 export function collectStatuses(path, g) {
   return path
-    .filter((id) => g.node(id)?.reverse_engineering_type === "status node")
+    .filter((id) => g.type(id) === T.STATUS)
     .map((id) => ({ id, label: norm(g.node(id).label) }));
 }
 
+// Controls reached on the path, each with the elements of control it breaks
+// down into. Reaching a control means all of its elements apply, so every
+// element below it is listed (walked or not); `via` is the arrow's label when
+// an element applies only to some ("FOR DATA PROCESSOR").
+export function collectControls(path, g) {
+  const seen = new Set();
+  const controls = [];
+  for (const id of path) {
+    if (g.type(id) !== T.CONTROL || seen.has(id)) continue;
+    seen.add(id);
+    controls.push({ id, label: norm(g.node(id).label), elements: elementTree(id, g, new Set([id])) });
+  }
+  return controls;
+}
+
+function elementTree(id, g, seen) {
+  const items = [];
+  for (const e of g.out(id)) {
+    if (seen.has(e.to) || g.type(e.to) !== T.ELEMENTS) continue;
+    seen.add(e.to);
+    items.push({ id: e.to, label: norm(g.node(e.to).label), via: norm(e.label), children: elementTree(e.to, g, seen) });
+  }
+  return items;
+}
+
+// Steps depend only on the node and the graph, so each is worked out once per
+// graph index and shared (callers must treat steps as read-only).
+const cache = new WeakMap();
+
 export function resolveStep(nodeId, g) {
+  let steps = cache.get(g);
+  if (!steps) cache.set(g, (steps = new Map()));
+  if (!steps.has(nodeId)) steps.set(nodeId, computeStep(nodeId, g));
+  return steps.get(nodeId);
+}
+
+function computeStep(nodeId, g) {
   const node = g.node(nodeId);
   if (!node) return { kind: "terminal", reason: "unknown node" };
 

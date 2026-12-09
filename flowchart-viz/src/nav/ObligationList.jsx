@@ -1,60 +1,71 @@
-import { S } from "./ui.js";
+import { useState } from "react";
+import { Collapse, Empty, Flex, Tree, Typography } from "antd";
+
+const { Text, Link } = Typography;
+
+const toTree = (details) => details.map((d) => ({ key: d.id, title: d.label, children: toTree(d.children) }));
+
+const countLeaves = (d) =>
+  d.children.length === 0 ? 1 : d.children.reduce((n, c) => n + countLeaves(c), 0);
 
 // Obligations grouped under their heading. Each obligation carries its own
 // substance - the control it maps to and the elements that control breaks down
 // into - collapsed by default so a long requirements list doesn't bury the rest
 // of the panel.
-export default function ObligationList({ groups, visited, onJump }) {
-  if (groups.length === 0) return <div style={{ fontSize: 12, color: "#999" }}>None yet.</div>;
+export default function ObligationList({ groups, visited, onShow }) {
+  if (groups.length === 0) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="None yet" />;
 
-  return groups.map((grp) => (
-    <div key={grp.mainId}>
-      {grp.items.length > 1 && <div style={S.groupHead}>{grp.mainLabel}</div>}
-      <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 4 }}>
-        {grp.items.map((item) => {
-          const seen = visited.has(item.id);
-          return (
-            <li key={item.id}>
-              <button
-                onClick={() => onJump(item.id)}
-                disabled={!seen}
-                style={{ ...S.obligationChip, cursor: seen ? "pointer" : "default", opacity: seen ? 1 : 0.6 }}
-              >
-                {item.label || item.id}
-              </button>
-              {item.details.map((d) => <DetailBranch key={d.id} detail={d} />)}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  ));
-}
-
-function DetailBranch({ detail }) {
-  if (detail.children.length === 0) return <DetailLeaves items={[detail]} />;
   return (
-    <details>
-      <summary style={S.detailToggle}>
-        {detail.label} ({countLeaves(detail)})
-      </summary>
-      <DetailLeaves items={detail.children} />
-    </details>
-  );
-}
-
-function DetailLeaves({ items }) {
-  return (
-    <ul style={S.detailList}>
-      {items.map((it) => (
-        <li key={it.id}>
-          {it.label}
-          {it.children.length > 0 && <DetailLeaves items={it.children} />}
-        </li>
+    <Flex vertical gap={12}>
+      {groups.map((grp) => (
+        <Flex key={grp.mainId} vertical gap={6}>
+          {grp.items.length > 1 && <Text strong>{grp.mainLabel}</Text>}
+          {grp.items.map((item) => {
+            const seen = visited.has(item.id);
+            const leaves = item.details.reduce((n, d) => n + countLeaves(d), 0);
+            return (
+              <div key={item.id}>
+                {seen ? <Link onClick={() => onShow(item.id)}>{item.label || item.id}</Link> : <Text type="secondary">{item.label || item.id}</Text>}
+                {item.details.length > 0 && (
+                  <Collapse
+                    ghost
+                    size="small"
+                    items={[
+                      {
+                        key: "details",
+                        label: <Text style={{ fontWeight: 500 }}>Requirements ({leaves})</Text>,
+                        children: <RequirementsTree details={item.details} />,
+                      },
+                    ]}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </Flex>
       ))}
-    </ul>
+    </Flex>
   );
 }
 
-const countLeaves = (d) =>
-  d.children.length === 0 ? 1 : d.children.reduce((n, c) => n + countLeaves(c), 0);
+// An obligation's requirements as a tree. Not `selectable={false}`: antd draws
+// unselectable nodes in its disabled grey. Instead nothing ever shows as
+// selected, and clicking a node's text opens or closes it.
+export function RequirementsTree({ details }) {
+  const [expanded, setExpanded] = useState([]);
+  return (
+    <Tree
+      showLine
+      blockNode
+      treeData={toTree(details)}
+      selectedKeys={[]}
+      expandedKeys={expanded}
+      onExpand={setExpanded}
+      onSelect={(_, { node }) => {
+        if (node.isLeaf || !node.children?.length) return;
+        setExpanded((keys) => (keys.includes(node.key) ? keys.filter((k) => k !== node.key) : [...keys, node.key]));
+      }}
+      style={{ background: "transparent" }}
+    />
+  );
+}

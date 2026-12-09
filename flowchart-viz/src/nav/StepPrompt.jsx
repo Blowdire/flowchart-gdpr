@@ -1,100 +1,97 @@
-import { useState } from "react";
-import { S } from "./ui.js";
+import { Alert, Button, Checkbox, Flex, Typography } from "antd";
+import { stepActions } from "./actions.js";
+import ActionButton from "../ui/ActionButton.jsx";
+import ActionButtons from "../ui/ActionButtons.jsx";
 
-// Renders the interactive part of the current node: a single choice, a
-// multi-select (if-condition group), or a terminal state.
-export default function StepPrompt({ step, onChoose, onSubmit, onProceed }) {
+const { Text } = Typography;
+
+// The side-panel rendering of one active step: its options, a multi-select
+// checklist (if-condition group), a fork's branch list, or where the path ended.
+// `alone`: this is the only open path (an ended path then offers Restart
+// instead of Continue).
+export default function StepPrompt({ id, step, picks, onTogglePick, run, alone = true }) {
+  const actions = stepActions(id, step, picks, { alone });
+  const buttons = <ActionButtons actions={actions} run={run} />;
+
   if (step.kind === "fork") {
     const many = step.branches.length > 1;
     return (
-      <div style={{ marginTop: 12 }}>
+      <Flex vertical gap={8}>
         {many && (
-          <div style={{ fontSize: 11, color: "#666", marginBottom: 6 }}>
-            {step.branches.length} parallel branches continue from here:
-          </div>
+          <>
+            <Text type="secondary">{step.branches.length} parallel branches continue from here:</Text>
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {step.branches.map((b) => <li key={b.key}><Text>{b.label}</Text></li>)}
+            </ul>
+          </>
         )}
-        {many && (
-          <ul style={{ margin: "0 0 8px", paddingLeft: 18, fontSize: 12, color: "#555" }}>
-            {step.branches.map((b) => <li key={b.key}>{b.label}</li>)}
-          </ul>
-        )}
-        <button style={S.btnPrimary} onClick={onProceed}>Next →</button>
-      </div>
+        {buttons}
+      </Flex>
     );
   }
 
   if (step.kind === "choice") {
     return (
-      <div style={{ marginTop: 12 }}>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {step.options.map((o) => (
-            <button key={o.key} onClick={() => onChoose(o)} style={S.btnPrimary}>{o.label}</button>
-          ))}
-        </div>
-        {step.unhandled && (
-          <div style={{ ...S.note, marginTop: 8 }}>
-            Not a yes/no question — showing raw branches for now.
-          </div>
-        )}
-      </div>
+      <Flex vertical gap={8}>
+        {buttons}
+        {step.unhandled && <Alert type="info" showIcon title="Not a yes/no question — showing raw branches for now." />}
+      </Flex>
     );
   }
 
   if (step.kind === "multi") {
-    return <MultiChoice step={step} onSubmit={onSubmit} />;
-  }
-
-  if (step.kind === "terminal") {
-    if (step.continuations?.length) {
-      return (
-        <div style={{ marginTop: 12 }}>
-          <div style={{ fontSize: 11, color: "#666", marginBottom: 6 }}>
-            {step.reason ? `${step.reason} — continue:` : "Continue:"}
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {step.continuations.map((c) => (
-              <button key={c.key} onClick={() => onChoose(c)} style={S.btnSecondary}>{c.label}</button>
-            ))}
-          </div>
-        </div>
-      );
-    }
+    // Selection is shared with the chart: clicking a condition node toggles the
+    // same checkbox as the one listed here.
+    const [submit] = actions;
     return (
-      <div style={{ ...S.note, marginTop: 12 }}>
-        End of path{step.reason ? ` — ${step.reason}` : ""}.
-      </div>
+      <Flex vertical gap={10}>
+        <Text type="secondary">
+          Select all that apply (combined with <Text strong>{step.connective}</Text>) — tick them here or click
+          the nodes in the chart.
+        </Text>
+        <Flex vertical gap={6}>
+          {step.options.map((o) => (
+            <Checkbox key={o.key} checked={picks.has(o.key)} onChange={() => onTogglePick(o.key)}>
+              {o.label}
+            </Checkbox>
+          ))}
+        </Flex>
+        <ActionButton action={submit} run={run} block>
+          {submit.count === 0 ? "None apply — continue" : `Continue with ${submit.count} selected`}
+        </ActionButton>
+      </Flex>
     );
   }
 
-  return null;
-}
+  if (step.continuations?.length) {
+    return (
+      <Flex vertical gap={8}>
+        <Text type="secondary">{step.reason ? `${step.reason} — continue:` : "Continue:"}</Text>
+        {buttons}
+      </Flex>
+    );
+  }
 
-function MultiChoice({ step, onSubmit }) {
-  const [selected, setSelected] = useState(() => new Set());
-
-  const toggle = (key) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
-      return next;
-    });
+  if (!alone) {
+    return (
+      <Flex vertical gap={8}>
+        <Alert
+          type="warning"
+          showIcon
+          title="This path has ended"
+          description={`${step.reason ? `${step.reason[0].toUpperCase()}${step.reason.slice(1)}. ` : ""}Other paths are still open — continue with them.`}
+        />
+        {buttons}
+      </Flex>
+    );
+  }
 
   return (
-    <div style={{ marginTop: 12 }}>
-      <div style={{ fontSize: 11, color: "#666", marginBottom: 8 }}>
-        Select all that apply — combined with <strong>{step.connective}</strong>.
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-        {step.options.map((o) => (
-          <label key={o.key} style={S.checkRow}>
-            <input type="checkbox" checked={selected.has(o.key)} onChange={() => toggle(o.key)} />
-            <span>{o.label}</span>
-          </label>
-        ))}
-      </div>
-      <button style={{ ...S.btnPrimary, marginTop: 10 }} onClick={() => onSubmit([...selected])}>
-        Submit ({selected.size})
-      </button>
-    </div>
+    <Alert
+      type="success"
+      showIcon
+      title={`End of path${step.reason ? ` — ${step.reason}` : ""}.`}
+      action={<Button size="small" onClick={() => run({ t: "reset" })}>Restart</Button>}
+    />
   );
 }

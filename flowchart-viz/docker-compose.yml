@@ -1,0 +1,38 @@
+# Both parts of the project:
+#   web  the flowchart app         http://localhost:8080
+#   mcp  the MCP server over HTTP  http://localhost:3001/mcp   (health: /healthz)
+#
+#   docker compose up --build
+#
+# For claude.ai (or any remote client) the MCP server must be reachable over
+# public HTTPS: put it behind a reverse proxy / tunnel and set MCP_ALLOWED_HOSTS
+# to your public hostname, e.g. MCP_ALLOWED_HOSTS=mcp.example.com
+services:
+  web:
+    build:
+      context: .
+      target: web
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    restart: unless-stopped
+
+  mcp:
+    build:
+      context: .
+      target: mcp
+    ports:
+      - "${MCP_PORT:-3001}:3001"
+    environment:
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      ALLOWED_HOSTS: "${MCP_ALLOWED_HOSTS:-}"
+      SESSION_TTL_MINUTES: "${MCP_SESSION_TTL_MINUTES:-60}"
+    init: true
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

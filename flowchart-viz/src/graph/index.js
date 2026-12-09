@@ -1,4 +1,5 @@
-// Indexed view over the raw flowchart JSON: O(1) node lookup and edge adjacency.
+// Indexed view over a flowchart { start, nodes, edges }: O(1) node lookup and
+// edge adjacency. Edges with a missing endpoint are dropped.
 export function buildIndex(data) {
   const byId = new Map(data.nodes.map((n) => [n.id, n]));
   const outEdges = new Map();
@@ -12,13 +13,16 @@ export function buildIndex(data) {
     outEdges.get(e.from).push(e);
     inEdges.get(e.to).push(e);
   }
+  const out = (id) => outEdges.get(id) ?? [];
+  const inn = (id) => inEdges.get(id) ?? [];
   return {
     data,
     start: data.start,
     node: (id) => byId.get(id) ?? null,
-    out: (id) => outEdges.get(id) ?? [],
-    in: (id) => inEdges.get(id) ?? [],
+    type: (id) => byId.get(id)?.reverse_engineering_type,
+    out,
+    in: inn,
+    kids: (id) => out(id).map((e) => e.to),
+    parents: (id) => inn(id).map((e) => e.from),
   };
 }
-
-export const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
